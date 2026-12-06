@@ -133,6 +133,79 @@ pub struct MiAccountToken {
     pub pass_token: String,
     #[serde(default)]
     pub psecurity: String,
+    /// 小米运动健康服务器区域标识（`cn` / `sg` / `de` / `ru` / `us` / `i2`）。
+    /// 缺省或空串按历史默认 `cn` 处理。
+    #[serde(default)]
+    pub region: String,
+}
+
+pub const XIAOMI_SUPPORTED_REGIONS: &[&str] = &["cn", "sg", "de", "ru", "us", "i2"];
+
+/// 将外部/存储传入的区域代码归一化为小米健康服务器支持的小写区服 ID。
+pub fn normalize_xiaomi_region(raw: Option<&str>) -> String {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "cn".to_string();
+    };
+    let lower = raw.to_ascii_lowercase();
+    if XIAOMI_SUPPORTED_REGIONS.contains(&lower.as_str()) {
+        return lower;
+    }
+    infer_xiaomi_region_from_country(&lower).to_string()
+}
+
+/// 根据小米账号 `coreInfo.region`（ISO 3166-1 alpha-2 国家/地区码）推导小米运动健康默认区服。
+pub fn infer_xiaomi_region_from_country(country_code: &str) -> &'static str {
+    let code = country_code.trim().to_ascii_uppercase();
+    if code.is_empty() || code == "CN" {
+        return "cn";
+    }
+    match code.as_str() {
+        "IN" => "i2",
+        "RU" | "BY" | "KZ" | "AM" | "KG" => "ru",
+        "US" | "CA" | "MX" | "BR" | "AR" | "CL" | "CO" | "PE" | "UY" | "EC" => "us",
+        "DE" | "FR" | "GB" | "UK" | "IT" | "ES" | "NL" | "PL" | "SE" | "CH" | "AT" | "BE"
+        | "CZ" | "DK" | "FI" | "GR" | "HU" | "IE" | "NO" | "PT" | "RO" | "SK" | "UA" | "TR"
+        | "BG" | "HR" | "EE" | "LV" | "LT" | "LU" | "MT" | "SI" | "CY" | "IS" | "RS" | "BA" => {
+            "de"
+        }
+        // 新加坡/日韩/港澳台/东南亚/澳新/中东等其余海外区域统一路由至 sg
+        _ => "sg",
+    }
+}
+
+/// 返回指定区服的小米运动健康 API 主机名。
+pub fn xiaomi_health_host(region: &str) -> String {
+    let norm = normalize_xiaomi_region(Some(region));
+    if norm == "cn" {
+        "hlth.io.mi.com".to_string()
+    } else {
+        format!("{norm}.hlth.io.mi.com")
+    }
+}
+
+/// 返回指定区服的小米表盘/穿戴服务主机名。
+pub fn xiaomi_watch_host(region: &str) -> String {
+    let norm = normalize_xiaomi_region(Some(region));
+    if norm == "cn" {
+        "watch.iot.mi.com".to_string()
+    } else {
+        format!("{norm}.watch.iot.mi.com")
+    }
+}
+
+/// 判断给定 URL 是否为合法的小米运动健康 STS 回调地址（覆盖大陆及所有海外分区域名）。
+pub fn is_xiaomi_sts_url(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    let is_mi_health_sts_host = host_lower == "sts-hlth.io.mi.com"
+        || (host_lower.ends_with(".io.mi.com")
+            && (host_lower.contains("sts") || host_lower.contains("hlth")));
+    is_mi_health_sts_host && parsed.path().contains("/sts")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -895,9 +968,10 @@ async fn mi_service_call_encrypted_internal(
     let mut form_params = passthrough_form_params;
     form_params.extend(encrypted_params);
 
+    let region_tag = normalize_xiaomi_region(Some(&token.region));
     let mut headers = HeaderMap::new();
     headers.insert("User-Agent", HeaderValue::from_str(&ua)?);
-    headers.insert("region_tag", HeaderValue::from_static("cn"));
+    headers.insert("region_tag", HeaderValue::from_str(&region_tag)?);
     headers.insert("HandleParams", HeaderValue::from_static("true"));
 
     let mut cookie_parts = vec![
@@ -1220,10 +1294,11 @@ pub async fn fetch_mi_latest_version(
     let mut query = HashMap::new();
     query.insert("locale".to_string(), locale.clone());
 
+    let health_host = xiaomi_health_host(&token.region);
     let body = mi_service_call_encrypted_internal(
         token,
         "/healthapp/".to_string(),
-        "https://hlth.io.mi.com/healthapp/device/latest_ver".to_string(),
+        format!("https://{health_host}/healthapp/device/latest_ver"),
         signed_form,
         HashMap::new(),
         query,
@@ -1258,10 +1333,11 @@ async fn fetch_mi_watchface_result<T: DeserializeOwned>(
     let mut signed_form = HashMap::new();
     signed_form.insert("data".to_string(), data.to_string());
 
+    let watch_host = xiaomi_watch_host(&token.region);
     let body = mi_service_call_encrypted_internal(
         token,
         "".to_string(),
-        format!("https://watch.iot.mi.com/ops/v1/{endpoint}"),
+        format!("https://{watch_host}/ops/v1/{endpoint}"),
         signed_form,
         HashMap::new(),
         HashMap::new(),
@@ -1382,10 +1458,11 @@ pub async fn report_mi_device_info(
         .to_string(),
     );
 
+    let health_host = xiaomi_health_host(&token.region);
     let body = mi_service_call_encrypted_internal(
         token,
         "/healthapp/".to_string(),
-        "https://hlth.io.mi.com/healthapp/device/bledevice_info".to_string(),
+        format!("https://{health_host}/healthapp/device/bledevice_info"),
         signed_form,
         HashMap::new(),
         HashMap::new(),
@@ -1993,6 +2070,7 @@ pub async fn complete_2fa_login_with_sts_url(
             .and_then(|cookie_header| extract_cookie_value(cookie_header, "passToken"))
             .unwrap_or_default(),
         psecurity: String::new(),
+        region: String::new(),
     })
 }
 
@@ -2048,6 +2126,8 @@ pub async fn complete_2fa_login_with_cookie(
         .await?;
 
     let status = step3.status();
+    let step3_headers = step3.headers().clone();
+    let final_url = step3.url().clone();
     let body = step3.text().await?;
     if !status.is_success() {
         return Err(anyhow!(
@@ -2057,11 +2137,20 @@ pub async fn complete_2fa_login_with_cookie(
         ));
     }
 
-    let store = cookie_store.lock().unwrap();
-    let service_token = store
-        .get("sts-hlth.io.mi.com", "/", "serviceToken")
-        .map(|ck| ck.value().to_string())
-        .ok_or_else(|| anyhow!("serviceToken cookie missing after 2FA finalize"))?;
+    let service_token = extract_sts_cookie_value(
+        &step3_headers,
+        &cookie_store,
+        &final_url,
+        XIAOMI_HEALTH_SID,
+        "serviceToken",
+    )
+    .or_else(|| {
+        let store = cookie_store.lock().unwrap();
+        store
+            .get("sts-hlth.io.mi.com", "/", "serviceToken")
+            .map(|ck| ck.value().to_string())
+    })
+    .ok_or_else(|| anyhow!("serviceToken cookie missing after 2FA finalize"))?;
 
     log::info!(
         "[MiAccount.Login] 2FA session finalized device_id={} service_token_len={}",
@@ -2077,6 +2166,7 @@ pub async fn complete_2fa_login_with_cookie(
         c_user_id,
         pass_token: extract_cookie_value(&cookie_header, "passToken").unwrap_or_default(),
         psecurity: String::new(),
+        region: String::new(),
     })
 }
 
@@ -2195,5 +2285,6 @@ async fn finish_service_login_with_auth_response(
         c_user_id,
         pass_token: auth_resp.pass_token,
         psecurity: auth_resp.psecurity,
+        region: String::new(),
     })
 }
