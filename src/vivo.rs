@@ -2,7 +2,7 @@ use crate::models::AccountRecord;
 use aes::Aes128;
 use anyhow::{Context, Result, anyhow};
 use cbc::Encryptor;
-use cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use crc::{CRC_32_ISO_HDLC, Crc};
 use hostio::http::{Client, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -375,7 +375,7 @@ fn encode_vivo_ota_jvq_param(plain_query: &str) -> Result<String> {
     buffer[..plain_query.len()].copy_from_slice(plain_query.as_bytes());
     let encrypted_body =
         Encryptor::<Aes128>::new(&VIVO_OTA_AES_KEY.into(), &VIVO_OTA_AES_IV.into())
-            .encrypt_padded_mut::<Pkcs7>(&mut buffer, plain_query.len())
+            .encrypt_padded::<Pkcs7>(&mut buffer, plain_query.len())
             .map_err(|_| anyhow!("encrypt vivo OTA jvq_param failed"))?
             .to_vec();
 

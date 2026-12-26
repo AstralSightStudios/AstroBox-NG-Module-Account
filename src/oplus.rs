@@ -11,10 +11,10 @@ use aes_gcm::aead::KeyInit as AeadKeyInit;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ctr::cipher::{KeyIvInit, StreamCipher};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use md5::Md5;
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand08::rngs::OsRng;
+use rand08::RngCore;
 use rsa::pkcs8::DecodePublicKey;
 use rsa::{Oaep, Pkcs1v15Encrypt, RsaPublicKey};
 use serde::{Deserialize, Serialize};
@@ -514,7 +514,7 @@ pub fn build_login_request(
 
 fn aes_ctr_crypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     ensure!(key.len() == 32 && iv.len() == 16, "Invalid OPlus envelope key");
-    let mut cipher = ctr::Ctr128BE::<aes::Aes256>::new(key.into(), iv.into());
+    let mut cipher = ctr::Ctr128BE::<aes08::Aes256>::new(key.into(), iv.into());
     let mut output = data.to_vec();
     cipher.apply_keystream(&mut output);
     Ok(output)
@@ -522,13 +522,13 @@ fn aes_ctr_crypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
 
 fn rsa_oaep_wrap(public_key: &RsaPublicKey, plaintext: &[u8]) -> Result<String> {
     let encrypted = public_key
-        .encrypt(&mut OsRng, Oaep::new::<Sha1>(), plaintext)
+        .encrypt(&mut OsRng, Oaep::new::<sha1_10::Sha1>(), plaintext)
         .map_err(|_| anyhow!("OPlus SDK envelope encryption failed"))?;
     Ok(STANDARD.encode(encrypted))
 }
 
 fn hmac_sha1_base64(key: &[u8], data: &[u8]) -> Result<String> {
-    let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(key)
+    let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(key)
         .map_err(|_| anyhow!("Invalid OPlus SDK signing key"))?;
     mac.update(data);
     Ok(STANDARD.encode(mac.finalize().into_bytes()))
@@ -606,7 +606,10 @@ impl OPlusAccountSdkClient {
             let key = random_bytes(32);
             let iv = random_bytes(16);
             let time = now_ms().to_string();
-            let digest = format!("{:x}", Md5::digest(plaintext.as_bytes()));
+            let digest = Md5::digest(plaintext.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
             let canonical = format!(
                 "requestBody={digest}&requestTime={time}&signAlgorithm=HMAC1_SK{}",
                 keys.sdk_app_key
@@ -857,8 +860,8 @@ fn cloud_gcm_encrypt(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>>
     }
 }
 
-type Aes128Gcm16 = aes_gcm::AesGcm<aes::Aes128, aes_gcm::aead::consts::U16>;
-type Aes256Gcm16 = aes_gcm::AesGcm<aes::Aes256, aes_gcm::aead::consts::U16>;
+type Aes128Gcm16 = aes_gcm::AesGcm<aes08::Aes128, aes_gcm::aead::consts::U16>;
+type Aes256Gcm16 = aes_gcm::AesGcm<aes08::Aes256, aes_gcm::aead::consts::U16>;
 
 fn cloud_gcm_decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
     fn decrypt<C>(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>>
@@ -950,7 +953,7 @@ impl OPlusHealthCloudClient {
             .collect::<Vec<_>>()
             .join("&");
         let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(keys.health_signing_key.as_bytes())
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(keys.health_signing_key.as_bytes())
             .map_err(|_| anyhow!("Invalid health signing key"))?;
         mac.update(format!("{canonical}{compact}").as_bytes());
         let signature = STANDARD.encode(mac.finalize().into_bytes());
