@@ -1,5 +1,6 @@
 pub mod models;
 pub mod net;
+pub mod oplus;
 pub mod storage;
 pub mod vivo;
 pub mod xiaomi;
