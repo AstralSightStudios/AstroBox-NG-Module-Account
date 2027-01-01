@@ -108,8 +108,16 @@ pub struct DeviceInfo {
     pub detail: DeviceDetail,
 }
 
+fn deserialize_null_device_list<'de, D>(deserializer: D) -> Result<Vec<DeviceInfo>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<DeviceInfo>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DeviceListResult {
+    #[serde(default, deserialize_with = "deserialize_null_device_list")]
     pub list: Vec<DeviceInfo>,
 }
 
@@ -2291,4 +2299,22 @@ async fn finish_service_login_with_auth_response(
         psecurity: auth_resp.psecurity,
         region: String::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeviceListRespone;
+
+    #[test]
+    fn device_list_accepts_null_and_missing_list() {
+        let resp_null: DeviceListRespone =
+            serde_json::from_str(r#"{"code":0,"message":"ok","result":{"list":null}}"#)
+                .expect("null list should deserialize to empty vec");
+        assert!(resp_null.result.list.is_empty());
+
+        let resp_missing: DeviceListRespone =
+            serde_json::from_str(r#"{"code":0,"message":"ok","result":{}}"#)
+                .expect("missing list should deserialize to empty vec");
+        assert!(resp_missing.result.list.is_empty());
+    }
 }
